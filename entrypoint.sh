@@ -38,6 +38,35 @@ chown orca:orca "$S" && chmod 700 "$S"
 
 as_orca() { setpriv --reuid=1000 --regid=1000 --init-groups env HOME="$H" USER=orca LOGNAME=orca SHELL=/bin/bash "$@"; }
 
+# Credential storage. With ORCA_KEYRING_PASSWORD set, Orca seals credentials (bot tool
+# sign-ins among them) through GNOME Keyring: a user D-Bus session, and the login keyring in
+# $H/.local/share/keyrings on the volume, unlocked (or created, on a fresh volume) with that
+# password. The same password must be set on every boot, or the sealed sign-ins can't be read.
+# Without it Orca stores them unencrypted (basic). The password reaches the daemon on stdin
+# only, and is unset before anything else starts.
+if [ -n "${ORCA_KEYRING_PASSWORD:-}" ]; then
+  export XDG_RUNTIME_DIR=/run/orca-keyring
+  # A restart in the same container leaves the last boot's keyring sockets here: start clean.
+  rm -rf "$XDG_RUNTIME_DIR" && install -d -o orca -g orca -m 700 "$XDG_RUNTIME_DIR"
+  DBUS_SESSION_BUS_ADDRESS=$(as_orca dbus-daemon --session --fork --print-address)
+  export DBUS_SESSION_BUS_ADDRESS
+  printf '%s' "$ORCA_KEYRING_PASSWORD" \
+    | as_orca env -u ORCA_KEYRING_PASSWORD gnome-keyring-daemon --unlock --components=secrets >/dev/null
+  unset ORCA_KEYRING_PASSWORD
+  # Read only the login collection's Locked flag: a wrong password leaves it locked.
+  if as_orca dbus-send --session --print-reply --dest=org.freedesktop.secrets \
+      /org/freedesktop/secrets/collection/login org.freedesktop.DBus.Properties.Get \
+      string:org.freedesktop.Secret.Collection string:Locked 2>/dev/null | grep -q 'boolean false'; then
+    echo "== keyring: GNOME Keyring unlocked; Orca uses --password-store=gnome-libsecret"
+  else
+    echo "== keyring: WARNING the login keyring is still locked (wrong ORCA_KEYRING_PASSWORD?); sealed sign-ins will not open"
+  fi
+  PASSWORD_STORE=gnome-libsecret
+else
+  echo "== keyring: ORCA_KEYRING_PASSWORD is not set; Orca uses --password-store=basic and stores credentials unencrypted"
+  PASSWORD_STORE=basic
+fi
+
 # Codex 0.168+ copies itself (~420 MB) into ~/.codex/packages on first start, which takes
 # about 1 GB of memory and gets it killed on a 0.5 GB service. Off unless the config says otherwise.
 as_orca codex-no-daemon "$H/.codex/config.toml" || echo "codex: could not write daemon_auto_start"
@@ -92,7 +121,7 @@ rm -f "$H/.config/orca/orcad.lock"
 # Orca prints its pairing offer (a credential) as one JSON line at startup: keep it out of
 # the logs and hand it to the pairing page. The page restarts Orca through this loop.
 while :; do
-  args=(--password-store=basic --serve --serve-json --serve-port 6768 --serve-pairing-address "$ADDR")
+  args=(--password-store="$PASSWORD_STORE" --serve --serve-json --serve-port 6768 --serve-pairing-address "$ADDR")
   mode=$(cat "$S/next" 2>/dev/null || true); rm -f "$S/next"
   [ "$mode" = reset ] && rm -f "$H/.config/orca/orca-devices.json" "$S"/*.json
   [ "$mode" = mobile ] && args+=(--serve-mobile-pairing)

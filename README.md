@@ -6,7 +6,7 @@
 
 ## About Hosting Orca Server
 
-One service, one volume. The pinned Orca release (v1.4.287, checksum-verified at build) runs headless behind nginx on your Railway domain. It serves the Orca web client and the WebSocket that the browser, the desktop app and the phone app connect to.
+One service, one volume. The pinned Orca release (v1.4.312, checksum-verified at build) runs headless behind nginx on your Railway domain. It serves the Orca web client and the WebSocket that the browser, the desktop app and the phone app connect to.
 
 - **Use it from any browser.** The template runs Orca's full runtime, the one that ships the browser client, so a laptop, tablet or phone with a browser is enough. No install, no Tailscale.
 - **Locked by Orca's own pairing.** Every connection needs a paired device token. Someone who finds the URL sees only an empty "Connect to Orca" form. The desktop and phone apps connect through this same lock. A basic-auth gateway in front would have locked them out.
@@ -61,6 +61,7 @@ Notes and limits:
 - Anything installed outside `/home/orca` is lost on redeploy. Put tools in `~/.local/bin`.
 - No Docker daemon in the box, and no GPU. Orca's built-in browser panes and computer-use features are untested here.
 - `ORCA_PAIRING_ADDRESS` (e.g. `https://orca.example.com`) makes Orca advertise a custom domain instead of the Railway one.
+- `ORCA_KEYRING_PASSWORD` makes Orca seal credentials (bot tool sign-ins among them) through GNOME Keyring instead of storing them unencrypted. The keyring lives on the volume and is unlocked with this password on every boot, so keep it set and never change it once sign-ins exist: a different password leaves them unreadable. Without it Orca uses `--password-store=basic` and logs that.
 
 ## Why Deploy Orca Server on Railway?
 
