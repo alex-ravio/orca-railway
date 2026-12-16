@@ -4,7 +4,8 @@
 #  1. ORCA_KEYRING_PASSWORD set: GNOME Keyring unlocks, Orca runs with gnome-libsecret, and the
 #     password never reaches the logs or Orca's environment.
 #  2. Restart on the same volume: the login keyring created in 1 opens again.
-#  3. ORCA_KEYRING_PASSWORD unset: Orca falls back to basic and says so.
+#  3. A different password on the same volume: the keyring stays locked and the log says so.
+#  4. ORCA_KEYRING_PASSWORD unset: Orca falls back to basic and says so.
 # The passwords are throwaway values made up here; no real credential is involved.
 set -euo pipefail
 img=${1:?usage: test/smoke.sh IMAGE}
@@ -56,6 +57,15 @@ wait_ready && pass "restart: Orca server ready" || bad "restart: Orca never beca
 logs | grep -q 'GNOME Keyring unlocked' && pass "restart: existing keyring unlocked again" || bad "restart: existing keyring did not unlock"
 http_checks restart
 docker rm -f orca-smoke >/dev/null
+
+since=0
+# Only the warning is checked: whether Orca then starts with a locked keyring is up to Orca.
+docker run -d --name orca-smoke --memory 2g -v "$vol:/home/orca" -e ORCA_SETUP_PASSWORD=smoke-setup \
+  -e ORCA_KEYRING_PASSWORD="not-$kpw" "$img" >/dev/null
+for _ in $(seq 30); do logs | grep -q '== Orca ' && break; sleep 2; done
+logs | grep -q 'login keyring is still locked' && pass "wrong-password: locked keyring reported" || bad "wrong-password: locked keyring not reported"
+docker rm -f orca-smoke >/dev/null
+
 since=0
 run basic
 http_checks basic
