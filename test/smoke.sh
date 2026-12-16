@@ -54,7 +54,7 @@ docker exec orca-smoke grep -qzF ORCA_KEYRING_PASSWORD "/proc/$pid/environ" && b
 sleep 1; since=$(date +%s)
 docker restart orca-smoke >/dev/null
 wait_ready && pass "restart: Orca server ready" || bad "restart: Orca never became ready"
-logs | grep -q 'GNOME Keyring unlocked' && pass "restart: existing keyring unlocked again" || bad "restart: existing keyring did not unlock"
+logs | grep -q 'GNOME Keyring unlocked' && pass "restart: existing keyring unlocked again" || { bad "restart: existing keyring did not unlock"; logs | grep -E '^== ' ; }
 http_checks restart
 docker rm -f orca-smoke >/dev/null
 

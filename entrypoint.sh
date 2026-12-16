@@ -46,7 +46,8 @@ as_orca() { setpriv --reuid=1000 --regid=1000 --init-groups env HOME="$H" USER=o
 # only, and is unset before anything else starts.
 if [ -n "${ORCA_KEYRING_PASSWORD:-}" ]; then
   export XDG_RUNTIME_DIR=/run/orca-keyring
-  install -d -o orca -g orca -m 700 "$XDG_RUNTIME_DIR"
+  # A restart in the same container leaves the last boot's keyring sockets here: start clean.
+  rm -rf "$XDG_RUNTIME_DIR" && install -d -o orca -g orca -m 700 "$XDG_RUNTIME_DIR"
   DBUS_SESSION_BUS_ADDRESS=$(as_orca dbus-daemon --session --fork --print-address)
   export DBUS_SESSION_BUS_ADDRESS
   printf '%s' "$ORCA_KEYRING_PASSWORD" \
