@@ -2,12 +2,12 @@ FROM ubuntu:24.04
 
 # Bump here. Orca: version + sha256 of orca-linux.AppImage (sha256sum the release asset).
 # upgrade: github stablyai/orca
-ARG ORCA_VERSION=1.4.287
-ARG ORCA_SHA256=21a7466b7e7de707c9c758c5448623d5c015fd2b87e01ea99106dfacaa04cbf9
+ARG ORCA_VERSION=1.4.312
+ARG ORCA_SHA256=6ddf0a7a4e2f00123103392e1720277a2aed92fe94cafe3acb8dbad5a49e8f72
 # upgrade: npm @anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.334
+ARG CLAUDE_CODE_VERSION=2.1.350
 # upgrade: npm @openai/codex
-ARG CODEX_VERSION=0.173.0
+ARG CODEX_VERSION=0.178.0
 # (gh api repos/anomalyco/opencode/releases/tags/vX.Y.Z -q '.assets[]|select(.name=="opencode-linux-x64.tar.gz").digest')
 # upgrade: github anomalyco/opencode
 ARG OPENCODE_VERSION=1.19.6
@@ -19,8 +19,11 @@ ENV ORCA_VERSION=${ORCA_VERSION} DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 POR
 
 # Toolbox the agents work with, plus the shared libraries Orca's Electron binary links
 # against (the upstream Ubuntu 24.04 list). Orca starts its own Xvfb for the headless
-# Electron runtime, which is the one that serves the browser client.
+# Electron runtime, which is the one that serves the browser client. GNOME Keyring and a
+# user D-Bus give Orca a Secret Service, so it seals credentials (bot tool sign-ins) with
+# a key kept in the keyring on the volume instead of storing them in plain text.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+      gnome-keyring libsecret-tools dbus dbus-user-session \
       ca-certificates curl wget gnupg git openssh-client nginx-light sudo tmux \
       vim nano less htop ripgrep fd-find jq unzip zip tree procps locales qrencode tini file xvfb xauth \
       python3 python3-pip python3-venv build-essential libatomic1 \

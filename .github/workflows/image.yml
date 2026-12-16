@@ -1,33 +1,54 @@
-# Builds the image the Railway template deploys, so a deploy pulls a finished image instead of
-# building on Railway's builders. Each push to main gets ghcr.io/<this repo>:<short sha>; point
-# template-config.json at it, then republish.
+# Builds the image the Railway service deploys, so a deploy pulls a finished image instead of
+# building on Railway's builders. Each push to main gets ghcr.io/<this repo>:<Orca version>,
+# :<short sha> and :latest. Pull requests build the same image and boot it once (smoke), but
+# push nothing. Only GITHUB_TOKEN is used: no secrets live in the repository.
 name: Image
 on:
   push:
     branches: [main]
     paths-ignore: ["README.md", "template-*.json", "zeabur-template.yaml", "images/**"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
   packages: write
 jobs:
   image:
-    if: github.repository_owner == 'two-workspaces'
+    if: github.repository == 'alex-ravio/orca-railway'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Tags
+        run: |
+          v=$(sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile)
+          [ -n "$v" ] || { echo "no ORCA_VERSION in Dockerfile"; exit 1; }
+          img=ghcr.io/${GITHUB_REPOSITORY,,}
+          echo "ORCA_VERSION=$v" >> "$GITHUB_ENV"
+          echo "TAGS=$img:$v,$img:${GITHUB_SHA::7},$img:latest" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          load: true
+          platforms: linux/amd64
+          tags: orca-railway:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test
+        run: test/smoke.sh orca-railway:test
+      - if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-      - uses: docker/build-push-action@v6
+      - if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
         with:
           push: true
           platforms: linux/amd64
-          tags: ghcr.io/${{ github.repository }}:${{ env.SHORT_SHA }},ghcr.io/${{ github.repository }}:latest
-          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: ${{ env.TAGS }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.ORCA_VERSION }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
