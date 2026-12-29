@@ -1,54 +1,106 @@
-# Builds the image the Railway service deploys, so a deploy pulls a finished image instead of
-# building on Railway's builders. Each push to main gets ghcr.io/<this repo>:<Orca version>,
-# :<short sha> and :latest. Pull requests build the same image and boot it once (smoke), but
-# push nothing. Only GITHUB_TOKEN is used: no secrets live in the repository.
+# Builds, publishes and tests the images a Railway service deploys. Each run builds two images from
+# this Dockerfile: the candidate (the versions in the Dockerfile) and the rescue (rescue.env).
+# Each is built once and pushed under a build ID that is never used again,
+#   ghcr.io/<this repo>:<Orca version>-b<run id>.<attempt>   (rescue-... for the rescue image)
+# then pulled back by digest, and that digest is what gets tested. No other tag is ever written or
+# moved, and merging builds nothing: what was tested is what gets deployed. The run's summary lists
+# the digests. A build whose tests fail stays published but has no digest in a passing summary.
+# Only GITHUB_TOKEN is used: no secrets live in the repository. A pull request from a fork has a
+# read-only token, so it is skipped.
 name: Image
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["README.md", "template-*.json", "zeabur-template.yaml", "images/**"]
   pull_request:
     branches: [main]
+    paths-ignore: ["README.md", "LICENSE", "icon.svg"]
   workflow_dispatch:
 permissions:
   contents: read
-  packages: write
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   image:
-    if: github.repository == 'alex-ravio/orca-railway'
+    name: ${{ matrix.image }}
+    if: >-
+      github.repository == 'alex-ravio/orca-railway' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [candidate, rescue]
+    outputs:
+      candidate: ${{ steps.out.outputs.candidate }}
+      rescue: ${{ steps.out.outputs.rescue }}
     steps:
       - uses: actions/checkout@v4
-      - name: Tags
+      - name: Versions and build ID
+        id: v
         run: |
-          v=$(sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile)
-          [ -n "$v" ] || { echo "no ORCA_VERSION in Dockerfile"; exit 1; }
-          img=ghcr.io/${GITHUB_REPOSITORY,,}
-          echo "ORCA_VERSION=$v" >> "$GITHUB_ENV"
-          echo "TAGS=$img:$v,$img:${GITHUB_SHA::7},$img:latest" >> "$GITHUB_ENV"
+          pins='^(ORCA_VERSION|ORCA_SHA256|CLAUDE_CODE_VERSION|CODEX_VERSION)='
+          if [ '${{ matrix.image }}' = rescue ]; then grep -E "$pins" rescue.env > pins; prefix=rescue-
+          else sed -n 's/^ARG //p' Dockerfile | grep -E "$pins" > pins; prefix=; fi
+          [ "$(wc -l < pins)" = 4 ] || { echo "expected four pinned versions"; cat pins; exit 1; }
+          cat pins | tee -a "$GITHUB_ENV"
+          . ./pins
+          echo "BUILD_ID=$prefix$ORCA_VERSION-b$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" | tee -a "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          { echo 'args<<EOF'; cat pins; echo EOF; } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
-          load: true
-          platforms: linux/amd64
-          tags: orca-railway:test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Smoke test
-        run: test/smoke.sh orca-railway:test
-      - if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - if: github.event_name != 'pull_request'
+      - name: The build ID must be new
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$BUILD_ID" >/dev/null 2>&1; then
+            echo "$IMAGE:$BUILD_ID already exists"; exit 1
+          fi
+      - name: Build once and push
+        id: build
         uses: docker/build-push-action@v6
         with:
           push: true
+          provenance: false
           platforms: linux/amd64
-          tags: ${{ env.TAGS }}
+          tags: ${{ env.IMAGE }}:${{ env.BUILD_ID }}
+          build-args: |
+            ${{ steps.v.outputs.args }}
+            BUILD_ID=${{ env.BUILD_ID }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ env.ORCA_VERSION }}
-          cache-from: type=gha
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
+            org.opencontainers.image.version=${{ env.BUILD_ID }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+      - name: Pull that digest back
+        run: docker pull -q "$IMAGE@${{ steps.build.outputs.digest }}"
+      - name: Test that digest
+        run: test/smoke.sh "$IMAGE@${{ steps.build.outputs.digest }}"
+      - name: Record the digest
+        id: out
+        run: |
+          echo "${{ matrix.image }}=$IMAGE@${{ steps.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ${{ matrix.image }}: \`$BUILD_ID\` passed"
+            echo "- \`$IMAGE@${{ steps.build.outputs.digest }}\`"
+            echo "- Orca $ORCA_VERSION, Claude Code $CLAUDE_CODE_VERSION, Codex $CODEX_VERSION"
+          } >> "$GITHUB_STEP_SUMMARY"
+  upgrade:
+    name: upgrade (rescue's volume, opened by the candidate)
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull both digests
+        run: |
+          docker pull -q "${{ needs.image.outputs.rescue }}" & docker pull -q "${{ needs.image.outputs.candidate }}" & wait
+      - run: |
+          export ORCA_VERSION=$(sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile)
+          test/smoke.sh "${{ needs.image.outputs.candidate }}" "${{ needs.image.outputs.rescue }}"
