@@ -31,11 +31,19 @@ logs() { docker logs --since "$since" "$c" 2>&1; }
 logged() { logs | grep -F >/dev/null -- "$1"; }
 as_orca() { docker exec -u orca -e HOME=/home/orca "$c" "$@"; }
 orca_pid() { docker exec "$c" pgrep -u orca -o -f 'orca-ide --no-sandbox'; }
-orca_env() { docker exec "$c" cat "/proc/$(orca_pid)/environ" | tr '\0' '\n'; }
+# Read as orca: root in a container may not read another user's process.
+orca_env() { as_orca cat "/proc/$(orca_pid)/environ" | tr '\0' '\n'; }
 store() { docker exec "$c" pgrep -u orca -af 'orca-ide --no-sandbox' | grep -o -- '--password-store=[a-z-]*' | head -1; }
-# A fingerprint of the key Orca seals sign-ins with (a throwaway one here).
+# A fingerprint of the key Orca seals sign-ins with (a throwaway one here), empty if unreadable.
 key_print() {
-  as_orca env "$(orca_env | grep ^DBUS_SESSION_BUS_ADDRESS=)" secret-tool lookup application orca | sha256sum
+  local k
+  k=$(as_orca env "$(orca_env | grep ^DBUS_SESSION_BUS_ADDRESS=)" secret-tool lookup application orca)
+  [ -z "$k" ] || sha256sum <<<"$k"
+}
+same_key() { # the fingerprint taken before
+  local now; now=$(key_print)
+  if [ -z "$1" ] || [ -z "$now" ]; then bad "Orca's key could not be read"
+  elif [ "$now" = "$1" ]; then pass "same Orca key as before"; else bad "Orca's key changed"; fi
 }
 
 start() { # image, extra docker args... -- /home/orca is $vol, mounted empty like a Railway volume
@@ -119,7 +127,8 @@ main() {
   [ "$(store)" = --password-store=gnome-libsecret ] && pass "Orca uses gnome-libsecret" || bad "Orca uses '$(store)'"
   check "login keyring on the volume" docker exec "$c" test -s /home/orca/.local/share/keyrings/login.keyring
   refute "password not in the logs" logged "$kpw"
-  refute "password not in Orca's environment" grep -q ORCA_KEYRING_PASSWORD <<<"$(orca_env)"
+  check "Orca's environment is readable" grep -q ^DBUS_SESSION_BUS_ADDRESS= <<<"$(orca_env)"
+  refute "passwords not in Orca's environment" grep -qE 'ORCA_KEYRING_PASSWORD|ORCA_SETUP_PASSWORD' <<<"$(orca_env)"
   pair
   name=agents; agents
 
@@ -135,7 +144,7 @@ main() {
   start "$img" -e ORCA_KEYRING_PASSWORD="$kpw" -e ORCA_REQUIRE_EXISTING_STATE=1; ready
   check "existing state accepted" logged "== existing state: "
   http_checks; paired
-  [ "$(key_print)" = "$key" ] && pass "same Orca key as before" || bad "Orca's key changed"
+  same_key "$key"
   refute "stale daemon files cleared" as_orca sh -c 'ls /home/orca/.config/orca/daemon/daemon-v1.*'
   docker stop -t 10 "$c" >/dev/null
 
@@ -185,7 +194,7 @@ upgrade() {
   [ -z "${ORCA_VERSION:-}" ] || check "Orca is now $ORCA_VERSION" logged "== Orca $ORCA_VERSION "
   check "existing state accepted" logged "== existing state: "
   http_checks; paired
-  [ "$(key_print)" = "$key" ] && pass "same Orca key as before" || bad "Orca's key changed"
+  same_key "$key"
 }
 
 if [ -n "$prev" ]; then scenarios="upgrade"; else scenarios="main fresh"; fi
