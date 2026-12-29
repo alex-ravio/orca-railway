@@ -31,13 +31,14 @@ logs() { docker logs --since "$since" "$c" 2>&1; }
 logged() { logs | grep -F >/dev/null -- "$1"; }
 as_orca() { docker exec -u orca -e HOME=/home/orca "$c" "$@"; }
 orca_pid() { docker exec "$c" pgrep -u orca -o -f 'orca-ide --no-sandbox'; }
-# Read as orca: root in a container may not read another user's process.
-orca_env() { as_orca cat "/proc/$(orca_pid)/environ" | tr '\0' '\n'; }
+# The environment of everything Orca runs. Read as orca, since root in a container may not read
+# another user's process; and from all of them, since Chromium blanks its own.
+orca_env() { as_orca bash -c 'for p in $(pgrep -u orca -f ^/opt/orca/); do cat "/proc/$p/environ"; done 2>/dev/null' | tr '\0' '\n' | sort -u; }
 store() { docker exec "$c" pgrep -u orca -af 'orca-ide --no-sandbox' | grep -o -- '--password-store=[a-z-]*' | head -1; }
 # A fingerprint of the key Orca seals sign-ins with (a throwaway one here), empty if unreadable.
 key_print() {
   local k
-  k=$(as_orca env "$(orca_env | grep ^DBUS_SESSION_BUS_ADDRESS=)" secret-tool lookup application orca)
+  k=$(as_orca env "$(orca_env | grep -m1 ^DBUS_SESSION_BUS_ADDRESS=)" secret-tool lookup application orca)
   [ -z "$k" ] || sha256sum <<<"$k"
 }
 same_key() { # the fingerprint taken before
