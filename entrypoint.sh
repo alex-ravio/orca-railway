@@ -1,12 +1,37 @@
 #!/bin/bash
 set -e
 : "${ORCA_SETUP_PASSWORD:?ORCA_SETUP_PASSWORD is required - it gates the pairing page}"
+H=/home/orca   # the Railway volume
+
+# ORCA_REQUIRE_EXISTING_STATE=1 is for a server that already has data: start only on that data,
+# never on an empty or half-readable volume. Any failed check ends the container before nginx
+# starts, so /healthcheck never passes and Railway keeps the deploy as failed. Unset (a new
+# install, CI), an empty volume is set up from scratch.
+refuse() { echo "== refusing to start (ORCA_REQUIRE_EXISTING_STATE=1): $*"; exit 1; }
+case "${ORCA_REQUIRE_EXISTING_STATE:-0}" in
+  0) require= ;;
+  1) require=1 ;;
+  *) echo "== refusing to start: ORCA_REQUIRE_EXISTING_STATE must be 1, or 0 or unset"; exit 1 ;;
+esac
+if [ -n "$require" ]; then
+  # Checked before anything is written, so a wrong or empty volume is left as it was found.
+  mountpoint -q "$H" || refuse "no volume is mounted at $H"
+  found=
+  for db in "$H"/.config/orca/profiles/*/profile-state.db; do
+    [ "$(head -c 15 "$db" 2>/dev/null)" = "SQLite format 3" ] && found=1
+  done
+  [ -n "$found" ] || refuse "the volume at $H holds no Orca data (.config/orca/profiles/*/profile-state.db)"
+  [ -n "${ORCA_KEYRING_PASSWORD:-}" ] || refuse "ORCA_KEYRING_PASSWORD is not set, so sealed sign-ins could not be read"
+  [ -s "$H/.local/share/keyrings/login.keyring" ] || refuse "the volume holds no login keyring (.local/share/keyrings/login.keyring)"
+fi
 
 # Orca idles at ~500 MB on Railway, so on the Free plan (0.5 GB) it's OOM-killed
 # before anyone pairs, and Railway counts each kill as a failed deploy. On a
 # service under ~1 GB serve a page saying what's needed instead of starting Orca.
 mem=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo max)
 if [ "$mem" != max ] && [ "$mem" -lt $((900 * 1024 * 1024)) ] 2>/dev/null; then
+  # The page below answers /healthcheck, which would pass a deploy that isn't running Orca.
+  [ -z "$require" ] || refuse "the memory limit is $((mem / 1024 / 1024)) MB and Orca needs 1 GB"
   mkdir -p /run/gate
   cat > /run/gate/index.html <<HTML
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -28,8 +53,7 @@ CFG
   exec nginx -g 'daemon off;'
 fi
 
-# /home/orca is the Railway volume: empty (bar lost+found) and root-owned on first boot.
-H=/home/orca
+# The volume is empty (bar lost+found) and root-owned on first boot.
 S=$H/.config/orca-railway   # pairing offers for the /railway-pair page (credentials: 0700)
 [ -f "$H/.bashrc" ] || cp -a --update=none /etc/skel/. "$H/"
 mkdir -p "$H/projects" "$S"
@@ -59,7 +83,15 @@ if [ -n "${ORCA_KEYRING_PASSWORD:-}" ]; then
       string:org.freedesktop.Secret.Collection string:Locked 2>/dev/null | grep -q 'boolean false'; then
     echo "== keyring: GNOME Keyring unlocked; Orca uses --password-store=gnome-libsecret"
   else
+    [ -z "$require" ] || refuse "the login keyring did not unlock (wrong ORCA_KEYRING_PASSWORD?)"
     echo "== keyring: WARNING the login keyring is still locked (wrong ORCA_KEYRING_PASSWORD?); sealed sign-ins will not open"
+  fi
+  # Unlocked is not enough: without Orca's own key in it, Orca would make a new key and every
+  # existing sign-in would stay sealed under the old one. Only the key's length is looked at.
+  if [ -n "$require" ]; then
+    [ "$(as_orca timeout 20 secret-tool lookup application orca 2>/dev/null | wc -c)" -gt 0 ] \
+      || refuse "the keyring unlocked but holds no readable key for Orca"
+    echo "== existing state: volume, Orca data, keyring and Orca's key all present"
   fi
   PASSWORD_STORE=gnome-libsecret
 else
@@ -111,13 +143,17 @@ unset ORCA_SETUP_PASSWORD
 ( while sleep 900; do nice -n 19 drop-file-cache "$H" /tmp || true; done ) &
 
 ADDR="${ORCA_PAIRING_ADDRESS:-https://${RAILWAY_PUBLIC_DOMAIN:-localhost}}"
-echo "== Orca ${ORCA_VERSION} on :${PORT}. Pair a device at ${ADDR}/railway-pair"
+echo "== Orca ${ORCA_VERSION} (build ${ORCA_IMAGE_BUILD:-local}) on :${PORT}. Pair a device at ${ADDR}/railway-pair"
 cd "$H/projects"
 # Orca's data-root lock names the container that wrote it. After a redeploy that container
 # is gone, and Orca 1.4.254+ refuses to start on a lock "from another machine" (it can't
 # check a remote pid). A Railway volume attaches to one container, so the lock is stale here.
 # Once per boot only: on a restart inside this container Orca checks the pid itself.
 rm -f "$H/.config/orca/orcad.lock"
+# Same for the terminal daemon's pid files and sockets. After an update that changes the daemon's
+# version, Orca takes the old ones for a second daemon it can't reach, and every terminal opened
+# before the redeploy says "couldn't safely reconnect". Their scrollback is in terminal-history.
+rm -f "$H/.config/orca/daemon"/*.pid "$H/.config/orca/daemon"/*.sock
 # Orca prints its pairing offer (a credential) as one JSON line at startup: keep it out of
 # the logs and hand it to the pairing page. The page restarts Orca through this loop.
 while :; do

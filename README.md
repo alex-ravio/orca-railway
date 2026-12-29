@@ -6,13 +6,13 @@
 
 ## About Hosting Orca Server
 
-One service, one volume. The pinned Orca release (v1.4.312, checksum-verified at build) runs headless behind nginx on your Railway domain. It serves the Orca web client and the WebSocket that the browser, the desktop app and the phone app connect to.
+One service, one volume. The pinned Orca release (v1.4.323, checksum-verified at build) runs headless behind nginx on your Railway domain. It serves the Orca web client and the WebSocket that the browser, the desktop app and the phone app connect to.
 
 - **Use it from any browser.** The template runs Orca's full runtime, the one that ships the browser client, so a laptop, tablet or phone with a browser is enough. No install, no Tailscale.
 - **Locked by Orca's own pairing.** Every connection needs a paired device token. Someone who finds the URL sees only an empty "Connect to Orca" form. The desktop and phone apps connect through this same lock. A basic-auth gateway in front would have locked them out.
 - **A pairing page instead of digging through logs.** Open `https://<your-domain>/railway-pair` and sign in with the generated `ORCA_SETUP_PASSWORD`. The page has a one-click browser sign-in, the link for the desktop app, a QR code for the phone app, and a button that revokes every paired device. The pairing credential Orca prints at startup is kept out of the deploy logs.
-- **Agents preinstalled and pinned:** Claude Code 2.1.334, Codex 0.173.0 and OpenCode 1.19.6, next to `git`, `gh`, Node 22, Python 3 + `uv`, `build-essential`, `ripgrep`, `jq` and `tmux`. Install any other agent from an Orca terminal.
-- **A normal user with sudo.** Agents run as user `orca`, so Claude Code's skip-permissions mode works (it refuses that mode as root). Passwordless `sudo` is there for `apt-get`.
+- **Agents preinstalled and pinned:** Claude Code 2.1.358, Codex 0.180.0 and OpenCode 1.19.6, next to `git`, `gh`, Node 22, Python 3 + `uv`, `build-essential`, `ripgrep`, `jq` and `tmux`. Install any other agent from an Orca terminal.
+- **A normal user with sudo.** Agents run as user `orca`, so Claude Code's skip-permissions mode works (it refuses that mode as root). Passwordless `sudo` is there for `apt-get`. The preinstalled agent CLIs belong to root and never update themselves, so they change only with the image; `sudo npm install -g <tool>` adds other tools.
 - **Everything persists.** `/home/orca` is the volume: Orca's state, paired devices and agent sessions (`~/.config/orca`), agent logins (`~/.claude`, `~/.codex`), your repos in `~/projects`, and dotfiles.
 
 ## Common Use Cases
@@ -62,6 +62,11 @@ Notes and limits:
 - No Docker daemon in the box, and no GPU. Orca's built-in browser panes and computer-use features are untested here.
 - `ORCA_PAIRING_ADDRESS` (e.g. `https://orca.example.com`) makes Orca advertise a custom domain instead of the Railway one.
 - `ORCA_KEYRING_PASSWORD` makes Orca seal credentials (bot tool sign-ins among them) through GNOME Keyring instead of storing them unencrypted. The keyring lives on the volume and is unlocked with this password on every boot, so keep it set and never change it once sign-ins exist: a different password leaves them unreadable. Without it Orca uses `--password-store=basic` and logs that.
+- `ORCA_REQUIRE_EXISTING_STATE=1` is for a server that already has data. The container then starts only if a volume is mounted at `/home/orca`, it holds Orca data, and the keyring unlocks with `ORCA_KEYRING_PASSWORD` and holds Orca's key. Otherwise it logs `== refusing to start` with the reason and exits before the healthcheck can pass, so the deploy fails instead of coming up empty. Leave it unset for a new install.
+
+## Images
+
+The `Image` workflow runs on pull requests and by hand, never on a merge. It builds two images from the same Dockerfile: the candidate, at the versions in the Dockerfile, and a rescue image at the versions in `rescue.env`, to go back to if an update has to be undone. Each is built once, pushed to `ghcr.io/alex-ravio/orca-railway` under a build ID that is never reused (`<Orca version>-b<run>.<attempt>`), pulled back by digest and tested with `test/smoke.sh`. The run's summary lists the digests that passed. Deploy by digest or build ID; no other tag is updated.
 
 ## Why Deploy Orca Server on Railway?
 

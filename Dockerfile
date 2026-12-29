@@ -1,18 +1,21 @@
-FROM ubuntu:24.04
+# upgrade: docker ubuntu:24.04
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
-# Bump here. Orca: version + sha256 of orca-linux.AppImage (sha256sum the release asset).
+# Bump here (rescue.env holds the rescue image's versions). Orca: version + sha256 of orca-linux.AppImage (sha256sum the release asset).
 # upgrade: github stablyai/orca
-ARG ORCA_VERSION=1.4.312
-ARG ORCA_SHA256=6ddf0a7a4e2f00123103392e1720277a2aed92fe94cafe3acb8dbad5a49e8f72
+ARG ORCA_VERSION=1.4.323
+ARG ORCA_SHA256=2ad03fb0137920cd1c182d7a37035809e7b8b12c13ff42b5d672f2f39d3f9563
 # upgrade: npm @anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.350
+ARG CLAUDE_CODE_VERSION=2.1.358
 # upgrade: npm @openai/codex
-ARG CODEX_VERSION=0.178.0
+ARG CODEX_VERSION=0.180.0
 # (gh api repos/anomalyco/opencode/releases/tags/vX.Y.Z -q '.assets[]|select(.name=="opencode-linux-x64.tar.gz").digest')
 # upgrade: github anomalyco/opencode
 ARG OPENCODE_VERSION=1.19.6
 ARG OPENCODE_SHA256=47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057
 
+# DISABLE_AUTOUPDATER turns off Claude Code's own updater, and Orca's updater for agent CLIs reads it
+# too. With /opt/npm being root's, agent CLI versions change only with the image.
 ENV ORCA_VERSION=${ORCA_VERSION} DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 PORT=8080 \
     NPM_CONFIG_PREFIX=/opt/npm PATH=/opt/npm/bin:/opt/orca/resources/bin:$PATH \
     OPENCODE_DISABLE_AUTOUPDATE=1 DISABLE_AUTOUPDATER=1 LIBGL_ALWAYS_SOFTWARE=1
@@ -55,15 +58,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   # with passwordless sudo so they can still apt-get what a repo needs.
   && userdel -r ubuntu \
   && useradd -m -u 1000 -s /bin/bash orca \
-  && chown -R orca:orca /opt/npm \
+  # Root's, so neither an agent nor Orca's CLI updater can change the pinned CLIs.
+  && chown -R root:root /opt/npm && chmod -R go-w /opt/npm \
   && echo 'orca ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/orca && chmod 440 /etc/sudoers.d/orca \
   && echo 'export PATH="$HOME/.local/bin:/opt/npm/bin:/opt/orca/resources/bin:$PATH"' > /etc/profile.d/local-bin.sh \
-  && apt-get clean && rm -rf /var/lib/apt/lists/*
+  # The version checks above leave root-owned folders in /tmp (opencode's among them) that the
+  # agents can't write to. Same RUN: Railway brings back files a later layer deletes.
+  && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /tmp/.[!.]*
 
 COPY railway-pair.mjs /opt/railway-pair.mjs
 COPY entrypoint.sh /entrypoint.sh
 COPY drop-file-cache /usr/local/bin/drop-file-cache
 COPY --chmod=0755 codex-no-daemon /usr/local/bin/codex-no-daemon
+
+# Which build this is, shown in the boot log. Last, so it never invalidates the layers above.
+ARG BUILD_ID=local
+ENV ORCA_IMAGE_BUILD=${BUILD_ID}
 
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/entrypoint.sh"]
